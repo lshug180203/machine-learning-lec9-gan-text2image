@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Multi-Model Text-to-Image Studio — Hugging Face Diffusers</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+    <div class="container">
+        <!-- Header -->
+        <header class="app-header">
+            <div>
+                <p class="eyebrow">Machine Learning · Lecture 9 · Q2B</p>
+                <h1>Multi-Model Text-to-Image Studio</h1>
+                <p class="subtitle">Generate &amp; compare Hugging Face diffusion models side by side using identical prompts and deterministic seeds.</p>
+            </div>
+            <div class="hw-badge {{ 'hw-gpu' if hardware.device == 'cuda' else 'hw-cpu' }}" id="hwBadge">
+                <span class="dot"></span>
+                <span>
+                    {% if hardware.device == 'cuda' %}
+                        CUDA · {{ hardware.gpu_name }} ({{ hardware.vram_gb }} GB)
+                    {% elif hardware.device == 'mps' %}
+                        Apple MPS
+                    {% else %}
+                        CPU Mode (Use Fast Models)
+                    {% endif %}
+                </span>
+            </div>
+        </header>
+
+        <!-- Error Banner -->
+        <div id="errorBanner" class="alert alert-error {% if not error %}hidden{% endif %}" role="alert">
+            <strong>Error:</strong> <span id="errorText">{{ error or '' }}</span>
+        </div>
+
+        <!-- Warning Banner -->
+        <div id="warningBanner" class="alert alert-warn hidden" role="status">
+            <strong>Note:</strong> <span id="warningText"></span>
+        </div>
+
+        <!-- Main Control Card -->
+        <main class="panel">
+            <form id="promptForm" method="POST" action="/">
+                <div class="field-group">
+                    <label for="promptInput">Text Prompt <span class="req">*</span></label>
+                    <textarea id="promptInput" name="prompt" rows="3" placeholder="e.g., A highly realistic photograph of a modern smart factory with industrial robots, automated production lines, detailed machinery, cinematic lighting, 4K quality."></textarea>
+                    <div class="preset-row">
+                        <span class="preset-label">Quick test prompts:</span>
+                        <button type="button" class="chip" data-preset="0">Smart Factory</button>
+                        <button type="button" class="chip" data-preset="1">Mars Rover</button>
+                        <button type="button" class="chip" data-preset="2">Alpine Lake</button>
+                        <button type="button" class="chip" data-preset="3">Modern Library</button>
+                        <button type="button" class="chip" data-preset="4">Floating Greenhouse</button>
+                    </div>
+                </div>
+
+                <div class="field-group">
+                    <label for="negPromptInput">Negative Prompt <span class="muted">(ignored by CFG-free Turbo models)</span></label>
+                    <input type="text" id="negPromptInput" name="negative_prompt" value="blurry, low quality, distortion, ugly, deformed, watermark, text" />
+                </div>
+
+                <div class="grid-two">
+                    <!-- Single Model Dropdown -->
+                    <div class="field-group">
+                        <label for="modelSelect">Single Model Selection</label>
+                        <select id="modelSelect" name="model_key">
+                            {% for m in models %}
+                            <option value="{{ m.key }}" {% if m.key == default_model %}selected{% endif %}>
+                                {{ m.display_name }} — {{ m.approx_fp16_gb }} ({{ m.recommended_device }})
+                            </option>
+                            {% endfor %}
+                        </select>
+                        <div class="model-meta" id="selectedModelInfo"></div>
+                    </div>
+
+                    <!-- Generation Parameters -->
+                    <div class="params-grid">
+                        <div class="field-group">
+                            <label for="widthInput">Width</label>
+                            <select id="widthInput" name="width">
+                                <option value="256">256</option>
+                                <option value="384">384</option>
+                                <option value="512" selected>512</option>
+                                <option value="768">768</option>
+                                <option value="1024">1024</option>
+                            </select>
+                        </div>
+                        <div class="field-group">
+                            <label for="heightInput">Height</label>
+                            <select id="heightInput" name="height">
+                                <option value="256">256</option>
+                                <option value="384">384</option>
+                                <option value="512" selected>512</option>
+                                <option value="768">768</option>
+                                <option value="1024">1024</option>
+                            </select>
+                        </div>
+                        <div class="field-group">
+                            <label for="stepsInput">Steps</label>
+                            <input type="number" id="stepsInput" name="steps" min="1" max="100" value="2" />
+                        </div>
+                        <div class="field-group">
+                            <label for="guidanceInput">CFG Scale</label>
+                            <input type="number" id="guidanceInput" name="guidance_scale" min="0" max="20" step="0.5" value="0" />
+                        </div>
+                        <div class="field-group">
+                            <label for="seedInput">Seed</label>
+                            <input type="number" id="seedInput" name="seed" min="0" max="4294967295" value="42" />
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Compare Mode Multi-Select -->
+                <div class="compare-box">
+                    <div class="compare-header">
+                        <strong>Compare Mode — Select 2 or more models</strong>
+                        <label class="inline-toggle">
+                            <input type="checkbox" id="useModelDefaults" checked />
+                            <span>Use each model's recommended native defaults (steps / CFG / resolution)</span>
+                        </label>
+                    </div>
+                    <div class="checkbox-grid" id="compareCheckboxes">
+                        {% for m in models %}
+                        <label class="model-check">
+                            <input type="checkbox" name="compare_models" value="{{ m.key }}" {% if m.key in ['sd_turbo', 'bk_sdm_small'] %}checked{% endif %} />
+                            <span class="check-body">
+                                <span class="check-title">{{ m.display_name }}</span>
+                                <span class="check-sub">{{ m.repo_id }} · {{ m.license }} · {{ m.approx_fp16_gb }}</span>
+                            </span>
+                        </label>
+                        {% endfor %}
+                    </div>
+                </div>
+
+                <!-- Action Buttons -->
+                <div class="action-row">
+                    <button type="button" id="generateBtn" class="btn btn-primary">Generate Image</button>
+                    <button type="button" id="compareBtn" class="btn btn-secondary">Compare Selected Models</button>
+                    <span class="hardware-note">{{ hardware.note }}</span>
+                </div>
+            </form>
+
+            <!-- Loading Indicator -->
+            <div id="loadingBar" class="loading-box hidden">
+                <div class="spinner"></div>
+                <div>
+                    <strong id="loadingMessage">Generating image...</strong>
+                    <div class="muted" id="loadingTimer">Elapsed: 0.0 s (first run downloads model weights from Hugging Face)</div>
+                </div>
+            </div>
+        </main>
+
+        <!-- Active Output / Side-by-Side Comparison Section -->
+        <section id="resultsSection" class="panel {% if not result %}hidden{% endif %}">
+            <div class="section-head">
+                <h2 id="resultsTitle">{% if result %}Generated Result{% else %}Results{% endif %}</h2>
+                <span class="muted" id="resultsMeta">{% if result %}Seed {{ result.seed }} · {{ result.device|upper }}{% endif %}</span>
+            </div>
+            <div id="resultsGrid" class="results-grid">
+                {% if result %}
+                <article class="result-card">
+                    <img src="{{ result.image_url }}" alt="{{ result.model_name }}" />
+                    <div class="card-body">
+                        <h3>{{ result.model_name }}</h3>
+                        <p class="repo-tag">{{ result.repo_id }}</p>
+                        <div class="stats-row">
+                            <span class="pill">Gen: {{ result.generation_time_s }}s</span>
+                            <span class="pill">Load: {{ result.load_time_s }}s</span>
+                            <span class="pill">{{ result.width }}×{{ result.height }}</span>
+                            <span class="pill">{{ result.steps }} steps</span>
+                            <span class="pill">CFG {{ result.guidance_scale }}</span>
+                            <span class="pill">Seed {{ result.seed }}</span>
+                        </div>
+                        <p class="card-prompt">{{ result.prompt }}</p>
+                    </div>
+                </article>
+                {% endif %}
+            </div>
+        </section>
+
+        <!-- Persistent Gallery -->
+        <section class="panel">
+            <div class="section-head">
+                <h2>Generated Image Gallery</h2>
+                <button type="button" id="refreshGalleryBtn" class="btn btn-ghost">Refresh Gallery</button>
+            </div>
+            <div id="galleryGrid" class="gallery-grid">
+                {% if gallery %}
+                    {% for g in gallery %}
+                    <article class="gallery-card">
+                        <a href="{{ g.image_url }}" target="_blank" rel="noopener">
+                            <img src="{{ g.image_url }}" alt="{{ g.model_name }}" loading="lazy" />
+                        </a>
+                        <div class="gallery-body">
+                            <strong>{{ g.model_name }}</strong>
+                            <span class="muted">{{ g.generation_time_s }}s · {{ g.width }}×{{ g.height }}{% if g.steps %} · {{ g.steps }} steps{% endif %} · seed {{ g.seed }}</span>
+                            <p>{{ g.prompt[:90] }}{% if g.prompt|length > 90 %}…{% endif %}</p>
+                        </div>
+                    </article>
+                    {% endfor %}
+                {% else %}
+                    <p class="muted" id="emptyGalleryMsg">No images generated yet. Enter a prompt above to create your first image!</p>
+                {% endif %}
+            </div>
+        </section>
+
+        <footer class="app-footer">
+            <span>Models served via Hugging Face <code>diffusers</code> with sequential single-model loading (no tokens exposed to browser).</span>
+        </footer>
+    </div>
+
+    <script>
+        window.MODEL_CATALOG = {{ models | tojson }};
+        window.DEFAULT_MODEL_KEY = {{ default_model | tojson }};
+    </script>
+    <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
